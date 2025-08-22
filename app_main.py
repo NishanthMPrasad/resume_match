@@ -2,12 +2,9 @@ import os
 import tempfile
 from typing import List
 
-from fastapi import FastAPI, UploadFile, File, Form, Response
+from fastapi import FastAPI, UploadFile, File
 from fastapi.responses import HTMLResponse, StreamingResponse, PlainTextResponse
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-
-from matcher import match_resume_to_jds, as_html_table, as_csv
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_DIR = os.path.join(APP_DIR, "uploads")
@@ -15,7 +12,7 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 app = FastAPI(title="Resume–JD Matcher (SkillNer)")
 
-# Relaxed CORS for local + Render
+# Relaxed CORS for local + Render (tighten in production)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -23,6 +20,13 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# --------- lazy import to keep startup light ---------
+def _get_match_funcs():
+    # Import only when needed so heavy deps don't break startup
+    from matcher import match_resume_to_jds, as_html_table, as_csv
+    return match_resume_to_jds, as_html_table, as_csv
+
 
 # --------- routes ---------
 
@@ -32,6 +36,7 @@ def index() -> HTMLResponse:
     path = os.path.join(APP_DIR, "app.html")
     with open(path, "r", encoding="utf-8") as f:
         return HTMLResponse(f.read())
+
 
 @app.post("/upload", response_class=HTMLResponse)
 async def handle_upload(
@@ -43,11 +48,13 @@ async def handle_upload(
     jd_paths = [_save_upload(j) for j in jd_files]
 
     # run match
+    match_resume_to_jds, as_html_table, _ = _get_match_funcs()
     rows = match_resume_to_jds(r_path, jd_paths)
 
     # Return as HTML table (the UI parses & renders cards)
     table_html = as_html_table(rows)
     return HTMLResponse(table_html)
+
 
 @app.post("/download_csv")
 async def download_csv(
@@ -56,6 +63,8 @@ async def download_csv(
 ):
     r_path = _save_upload(resume)
     jd_paths = [_save_upload(j) for j in jd_files]
+
+    match_resume_to_jds, _, as_csv = _get_match_funcs()
     rows = match_resume_to_jds(r_path, jd_paths)
     payload = as_csv(rows)
     return StreamingResponse(
@@ -64,9 +73,11 @@ async def download_csv(
         headers={"Content-Disposition": "attachment; filename=resume_match_results.csv"},
     )
 
+
 @app.get("/healthz")
 def healthz():
     return PlainTextResponse("ok")
+
 
 # --------- helpers ---------
 
